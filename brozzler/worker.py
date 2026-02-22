@@ -27,6 +27,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 import doublethink
 import PIL.Image
@@ -366,8 +367,9 @@ class BrozzlerWorker:
                 self._fetch_url(site, page=page)
         else:
             page_logger.info("needs browsing")
+            page_id = None
             try:
-                browser_outlinks = self._browse_page(
+                browser_outlinks, page_id = self._browse_page(
                     browser, site, page, on_screenshot, on_request
                 )
                 outlinks.update(browser_outlinks)
@@ -388,7 +390,7 @@ class BrozzlerWorker:
                     from . import ydl
 
                     ydl_outlinks = ydl.do_youtube_dl(
-                        self, site, page, self._ytdlp_proxy_endpoints
+                        self, site, page, self._ytdlp_proxy_endpoints, page_id=page_id
                     )
                     metrics.brozzler_ydl_urls_checked.inc(1)
                     outlinks.update(ydl_outlinks)
@@ -477,6 +479,8 @@ class BrozzlerWorker:
             metrics.brozzler_pages_crawled.inc(1)
             metrics.brozzler_outlinks_found.inc(len(outlinks))
 
+        page_id = str(uuid.uuid4())
+
         def _on_screenshot(screenshot_jpeg):
             if on_screenshot:
                 on_screenshot(screenshot_jpeg)
@@ -487,13 +491,16 @@ class BrozzlerWorker:
                     screenshot_for_page=page,
                 )
                 thumbnail_jpeg = self.thumb_jpeg(screenshot_jpeg)
+                screenshot_headers = brozzler.add_warc_correlation_id(
+                    site.extra_headers(page), page_id, "behavior"
+                )
                 self._warcprox_write_record(
                     warcprox_address=self._proxy_for(site),
                     url="screenshot:%s" % str(urlcanon.semantic(page.url)),
                     warc_type="resource",
                     content_type="image/jpeg",
                     payload=screenshot_jpeg,
-                    extra_headers=site.extra_headers(page),
+                    extra_headers=screenshot_headers,
                 )
                 self._warcprox_write_record(
                     warcprox_address=self._proxy_for(site),
@@ -501,7 +508,7 @@ class BrozzlerWorker:
                     warc_type="resource",
                     content_type="image/jpeg",
                     payload=thumbnail_jpeg,
-                    extra_headers=site.extra_headers(page),
+                    extra_headers=screenshot_headers,
                 )
 
         def _on_response(chrome_msg):
@@ -560,6 +567,7 @@ class BrozzlerWorker:
         final_page_url, outlinks = browser.browse_page(
             page.url,
             extra_headers=site.extra_headers(page),
+            page_id=page_id,
             behavior_parameters=site.get("behavior_parameters"),
             username=site.get("username"),
             password=site.get("password"),
@@ -584,7 +592,7 @@ class BrozzlerWorker:
         if final_page_url != page.url:
             page.note_redirect(final_page_url)
         update_page_metrics(page, outlinks)
-        return outlinks
+        return outlinks, page_id
 
     def _fetch_url(self, site, url=None, page=None):
         proxy_url = self._proxy_for(site)

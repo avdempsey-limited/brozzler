@@ -64,7 +64,7 @@ class ExtraHeaderAdder(urllib.request.BaseHandler):
         return req
 
 
-def _build_youtube_dl(worker, destdir, site, page, ytdlp_proxy_endpoints):
+def _build_youtube_dl(worker, destdir, site, page, ytdlp_proxy_endpoints, page_id=None):
     """
     Builds a yt-dlp `yt_dlp.YoutubeDL` for brozzling `site` with `worker`.
 
@@ -310,8 +310,11 @@ def _build_youtube_dl(worker, destdir, site, page, ytdlp_proxy_endpoints):
     #    ydl_opts["proxy"] = "http://{}".format(worker._proxy_for(site))
 
     ydl = _YoutubeDL(ytdlp_url, params=ydl_opts)
-    if site.extra_headers():
-        ydl._opener.add_handler(ExtraHeaderAdder(site.extra_headers(page)))
+    if site.extra_headers() or page_id:
+        extra_hdrs = site.extra_headers(page)
+        if page_id:
+            extra_hdrs = brozzler.add_warc_correlation_id(extra_hdrs, page_id, "behavior")
+        ydl._opener.add_handler(ExtraHeaderAdder(extra_hdrs))
     ydl.pushed_videos = []
     ydl.is_youtube_host = is_youtube_host
 
@@ -336,7 +339,7 @@ def _remember_videos(page, pushed_videos=None):
         page.videos.append(video)
 
 
-def _try_youtube_dl(worker, ydl, site, page):
+def _try_youtube_dl(worker, ydl, site, page, page_id=None):
     max_attempts = PROXY_ATTEMPTS if ydl.is_youtube_host else 1
     attempt = 0
     while attempt < max_attempts:
@@ -413,20 +416,25 @@ def _try_youtube_dl(worker, ydl, site, page):
             "sending WARCPROX_WRITE_RECORD request to warcprox with yt-dlp json",
             url=ydl.url,
         )
+        ydl_extra_headers = site.extra_headers(page)
+        if page_id:
+            ydl_extra_headers = brozzler.add_warc_correlation_id(
+                ydl_extra_headers, page_id, "behavior"
+            )
         worker._warcprox_write_record(
             warcprox_address=worker._proxy_for(site),
             url="youtube-dl:%s" % str(urlcanon.semantic(ydl.url)),
             warc_type="metadata",
             content_type="application/vnd.youtube-dl_formats+json;charset=utf-8",
             payload=info_json.encode("utf-8"),
-            extra_headers=site.extra_headers(page),
+            extra_headers=ydl_extra_headers,
         )
     return ie_result
 
 
 @metrics.brozzler_ytdlp_duration_seconds.time()
 @metrics.brozzler_in_progress_ytdlps.track_inprogress()
-def do_youtube_dl(worker, site, page, ytdlp_proxy_endpoints):
+def do_youtube_dl(worker, site, page, ytdlp_proxy_endpoints, page_id=None):
     """
     Runs yt-dlp configured for `worker` and `site` to download videos from
     `page`.
@@ -443,8 +451,8 @@ def do_youtube_dl(worker, site, page, ytdlp_proxy_endpoints):
         prefix="brzl-ydl-", dir=worker._ytdlp_tmpdir
     ) as tempdir:
         logger.info("tempdir for yt-dlp", tempdir=tempdir)
-        ydl = _build_youtube_dl(worker, tempdir, site, page, ytdlp_proxy_endpoints)
-        ie_result = _try_youtube_dl(worker, ydl, site, page)
+        ydl = _build_youtube_dl(worker, tempdir, site, page, ytdlp_proxy_endpoints, page_id=page_id)
+        ie_result = _try_youtube_dl(worker, ydl, site, page, page_id=page_id)
         outlinks = set()
         if ie_result and (
             ie_result.get("extractor") == "youtube:playlist"
