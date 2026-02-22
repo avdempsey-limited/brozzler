@@ -23,6 +23,7 @@ import logging
 import socket
 import threading
 import time
+import uuid
 from ipaddress import AddressValueError
 
 import structlog
@@ -520,6 +521,7 @@ class Browser:
         self,
         page_url,
         extra_headers=None,
+        page_id=None,
         user_agent=None,
         behavior_parameters=None,
         behaviors_dir=None,
@@ -595,6 +597,9 @@ class Browser:
         if self.is_browsing:
             raise BrowsingException("browser is already busy browsing a page")
         self.is_browsing = True
+        if page_id is None:
+            page_id = str(uuid.uuid4())
+        extra_headers = brozzler.add_warc_correlation_id(extra_headers, page_id, "nav")
         if on_request:
             self.websock_thread.on_request = on_request
         if on_response:
@@ -636,6 +641,9 @@ class Browser:
                     behavior_script = brozzler.behavior_script(
                         page_url, behavior_parameters, behaviors_dir=behaviors_dir
                     )
+                    self._update_extra_headers(
+                        brozzler.add_warc_correlation_id(extra_headers, page_id, "behavior")
+                    )
                     behavior_outlinks = self.run_behavior(
                         behavior_script, timeout=behavior_timeout
                     )
@@ -655,6 +663,9 @@ class Browser:
                 else:
                     outlinks = self.extract_outlinks(timeout=extract_outlinks_timeout)
                 if run_behaviors and not skip_visit_hashtags:
+                    self._update_extra_headers(
+                        brozzler.add_warc_correlation_id(extra_headers, page_id, "nav")
+                    )
                     self.visit_hashtags(final_page_url, hashtags, outlinks)
                 return final_page_url, outlinks.union(behavior_outlinks)
         except brozzler.ReachedLimit:
@@ -732,6 +743,12 @@ class Browser:
             self._wait_for(is_idle, timeout)
         except BrowsingTimeout:
             self.logger.debug("idle timed out")
+
+    def _update_extra_headers(self, extra_headers):
+        """Update Chrome's extra HTTP headers mid-session (e.g. to change page-phase)."""
+        self.send_to_chrome(
+            method="Network.setExtraHTTPHeaders", params={"headers": extra_headers}
+        )
 
     def configure_browser(
         self, extra_headers=None, user_agent=None, download_throughput=-1, stealth=False

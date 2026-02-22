@@ -19,14 +19,38 @@ limitations under the License.
 
 import datetime
 import importlib.util
+import json
 import logging
 import threading
+import uuid
 from importlib.metadata import version as _version
 
 import structlog
 import urlcanon
 
 __version__ = _version("brozzler")
+
+
+def add_warc_correlation_id(extra_headers, page_id, page_phase=None):
+    """
+    Return a copy of extra_headers with page_id (and optionally page_phase)
+    merged into the Warcprox-Meta JSON value.
+
+    This enables WARC records produced from a single browse_page() call to be
+    correlated by the page-id field, and optionally distinguished by phase
+    ("nav" for page-load/hashtag navigation, "behavior" for JS behavior
+    execution).
+    """
+    headers = dict(extra_headers) if extra_headers else {}
+    try:
+        warcprox_meta = json.loads(headers.get("Warcprox-Meta", "{}"))
+    except (json.JSONDecodeError, TypeError):
+        warcprox_meta = {}
+    warcprox_meta["page-id"] = page_id
+    if page_phase is not None:
+        warcprox_meta["page-phase"] = page_phase
+    headers["Warcprox-Meta"] = json.dumps(warcprox_meta, separators=(",", ":"))
+    return headers
 
 
 class ShutdownRequested(Exception):
